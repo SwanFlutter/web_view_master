@@ -11,7 +11,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Flutter Platform](https://img.shields.io/badge/platform-android%20%7C%20ios%20%7C%20macos%20%7C%20windows-lightgrey)](https://pub.dev/packages/web_view_master)
 
-A comprehensive WebView plugin for Flutter that provides advanced features and seamless integration for both All platforms.
+A Flutter WebView plugin for Android, iOS, macOS, and Windows. Linux is not
+implemented yet.
 
 ---
 
@@ -22,42 +23,17 @@ A comprehensive WebView plugin for Flutter that provides advanced features and s
 
 ## Features
 
-✅ **Complete WebView Implementation**
-- Full JavaScript support with execution capabilities
-- DOM storage and local storage support
-- Custom user agent configuration
-- Mixed content handling
-
-✅ **Navigation & Controls**
-- Back/Forward navigation with history management
-- Page reload functionality
-- URL loading with custom headers
-- HTML string loading with base URL support
-
-✅ **Progress & State Management**
-- Real-time loading progress tracking
-- Page load state monitoring (loading, finished, error)
-- Navigation request interception
-- Error handling with detailed error codes
-
-✅ **Advanced Features**
-- Cache management (clear cache)
-- Cookie management (clear cookies)
-- File upload/download support
-- Geolocation support
-- Camera and microphone access for web apps
-
-✅ **Platform Optimized**
-- Android: Uses WebView with comprehensive settings
-- iOS: Uses WKWebView with modern APIs
-- **🎉 Automatic permission handling - zero configuration needed**
-- **🎉 Privacy manifest compliance for iOS - automatically included**
-
-✅ **Developer Friendly**
-- Easy-to-use Widget API
-- Comprehensive callback system
-- Error handling with user-friendly messages
-- Customizable loading and error states
+- Native WebViews: Android `android.webkit.WebView`, Apple `WKWebView`, and
+  Windows WebView2.
+- Load URLs with headers or render an HTML string.
+- Run JavaScript, inject CSS, inspect selected text, and query page analytics.
+- Observe page lifecycle, progress, resource errors, and navigation requests.
+- Intercept `target="_blank"` and `window.open()` requests where supported.
+- Controller utilities for history, cache, cookies, screenshots, and page
+  sharing. Availability and behavior vary by platform.
+- Custom loading and error widgets.
+- Native notification helpers. Notification behavior and permission flows vary
+  by platform; see [Platform Support](#platform-support).
 
 ## Installation
 
@@ -83,26 +59,15 @@ flutter pub get
 
 ## Permissions
 
-### 🎉 **Automatic Permission Handling**
+The Android plugin manifest adds the Internet and notification permissions,
+along with camera, microphone, location, and storage declarations. Android
+runtime permissions may still require user consent. The plugin does not expose
+a general WebView permission-request callback for camera, microphone, or
+location, so adding a manifest permission alone does not guarantee those web
+features will work.
 
-**No manual configuration required!** The plugin automatically handles all necessary permissions for you.
-
-### Android
-✅ **All permissions are automatically included** - no need to add anything to your AndroidManifest.xml:
-- Internet access and network state monitoring
-- File access for uploads and downloads
-- Camera and microphone for web-based media features
-- Location services for geolocation APIs
-- All other WebView-related permissions
-
-### iOS
-✅ **Privacy manifest and frameworks are automatically configured** - no manual setup needed:
-- WebKit framework integration
-- Privacy manifest compliance
-- Required frameworks (AVFoundation, CoreLocation) included
-
-### Optional iOS Permissions
-**Only add these to your `Info.plist` if your web content specifically uses these features:**
+On iOS, add the relevant usage-description keys to the app's `Info.plist` if
+your app uses protected resources through web content:
 
 ```xml
 <!-- Only if your web content uses camera -->
@@ -118,7 +83,9 @@ flutter pub get
 <string>This app needs location access for web-based location features</string>
 ```
 
-> **Note:** These iOS permissions are only needed if your web content actually uses camera, microphone, or location features. For basic WebView functionality, no additional configuration is required.
+Basic WebView use does not require these usage-description keys. macOS apps
+that load remote content may need the network-client entitlement; see
+[macOS setup](#macos).
 
 ## Usage
 
@@ -323,17 +290,7 @@ class _WebViewWithNotificationsState extends State<WebViewWithNotifications> {
         onWebViewCreated: (controller) {
           _controller = controller;
         },
-        onWebNotificationReceived: (notification) {
-          // Handle web notifications
-          NotificationHelper.showWebNotification(notification);
-
-          // Show snackbar for demo
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Notification: ${notification.title}')),
-          );
-        },
         onPageFinished: (url) async {
-          // Auto-enable notifications when page loads
           if (_controller != null && !_notificationsEnabled) {
             await _enableNotifications();
           }
@@ -356,194 +313,261 @@ class _WebViewWithNotificationsState extends State<WebViewWithNotifications> {
   Future<void> _enableNotifications() async {
     if (_controller == null) return;
 
-    // Initialize notification helper
-    final initialized = await NotificationHelper.initialize();
-    if (initialized) {
-      await _controller!.enableWebNotifications();
-      setState(() => _notificationsEnabled = true);
-    }
+    final permission =
+        await _controller!.requestNotificationPermission();
+    if (permission != 'granted') return;
+
+    final enabled = await _controller!.enableWebNotifications();
+    setState(() => _notificationsEnabled = enabled);
   }
 }
 ```
 
-### Web Notifications (Native Implementation)
+### Notifications
 
-**✅ Fully Functional**: Web notifications are now implemented natively without external dependencies! This provides better performance, stability, and compatibility across all Android versions.
-
-WebView Master supports web notifications using a custom native implementation that displays notifications as native system notifications.
-
-#### Setup
-
-The plugin automatically handles notification permissions and setup. Simply enable notifications for your WebView:
+Notification support depends on the native platform and OS permission. Request
+permission explicitly where required, then enable the WebView integration:
 
 ```dart
-// Enable web notifications
-await controller.enableWebNotifications();
+final status = await controller.requestNotificationPermission();
+debugPrint('Notification permission: $status');
 
-// Disable web notifications
-await controller.disableWebNotifications();
+if (status == 'granted') {
+  final enabled = await controller.enableWebNotifications();
+  debugPrint('Web notifications enabled: $enabled');
+}
 ```
 
-#### Handling Web Notifications
+`requestNotificationPermission()` may return `requested` on Android while the
+system prompt is pending. Check `hasNotificationPermission()` again after the
+user responds. `NotificationHelper.requestPermission()` returns `true` only
+when permission is already granted; it returns `false` for denied or pending
+requests.
+
+`onWebNotificationReceived` is available on `WebViewWidget`, but the current
+native backends do not emit this callback yet. `WebNotification` can still be
+used to send a notification through `NotificationHelper`.
+
+The helper can also send a native notification directly:
+
+```dart
+if (!await NotificationHelper.areNotificationsEnabled()) {
+  final granted = await NotificationHelper.requestPermission();
+  if (!granted) return; // On Android, the system prompt may still be pending.
+}
+await NotificationHelper.initialize();
+
+await NotificationHelper.showWebNotification(
+  WebNotification(
+    title: 'Payment update',
+    body: 'Your payment was received.',
+    origin: 'my-app',
+    tag: 'payment',
+  ),
+);
+
+await NotificationHelper.showImageNotification(
+  title: 'Receipt',
+  message: 'Your receipt is ready.',
+  imageUrl: 'https://example.com/receipt.png',
+);
+
+await NotificationHelper.showNotificationWithActions(
+  title: 'Payment complete',
+  message: 'Choose what to do next.',
+  actions: [
+    {'title': 'View receipt', 'route': '/receipt'},
+    {'title': 'Close', 'route': '/close'},
+  ],
+);
+```
+
+The helper logs native errors and its display methods return `Future<void>`;
+they do not report delivery confirmation to the caller. Notification APIs are
+not implemented on Linux and some operations are platform-specific.
+
+## API Reference
+
+### `WebViewMaster`
+
+| Member | Return type | Description |
+|---|---|---|
+| `getPlatformVersion()` | `Future<String?>` | Return the host OS version, or `null` if unavailable. |
+| `createController(...)` | `Future<WebViewController>` | Static convenience wrapper around `WebViewController.create`. |
+
+```dart
+final version = await WebViewMaster().getPlatformVersion();
+debugPrint('Running on $version');
+```
+
+### `WebViewWidget`
+
+| Property | Type | Description |
+|---|---|---|
+| `initialUrl` | `String` | URL loaded when the native WebView is created. Use `about:blank` when you will immediately call `loadHtmlString`. |
+| `headers` | `Map<String, String>?` | Headers for the initial URL request. |
+| `settings` | `WebViewSettings?` | Initial WebView configuration. |
+| `onWebViewCreated` | `Function(WebViewController)?` | Receives the controller after creation. |
+| `onPageStarted` / `onPageFinished` | `Function(String)?` | Page lifecycle callbacks. |
+| `onProgressChanged` | `Function(WebViewProgress)?` | Receives a progress value from 0 to 100. |
+| `onWebResourceError` | `Function(WebViewError)?` | Receives a platform-reported resource/navigation error. Codes and descriptions can differ by platform. |
+| `onNavigationRequest` | `Future<NavigationDecision> Function(NavigationRequest)?` | Decide whether to allow or block a main-frame navigation. |
+| `onCreateWindow` | `Future<NavigationDecision> Function(CreateWindowRequest)?` | Android and Windows: decide whether to discard a popup or load its URL in this WebView. |
+| `onWebNotificationReceived` | `Function(WebNotification)?` | Reserved callback; current native backends do not emit it yet. |
+| `showLoadingIndicator` | `bool` | Show the built-in loading overlay while loading. |
+| `loadingWidget` | `Widget?` | Replace the initial loading widget. |
+| `errorWidget` | `Widget Function(WebViewError)?` | Replace the built-in error screen. |
+| `backgroundColor` | `Color?` | Background shown behind the WebView. |
 
 ```dart
 WebViewWidget(
   initialUrl: 'https://example.com',
-  onWebNotificationReceived: (WebNotification notification) {
-    print('Received notification: ${notification.title}');
-    print('Body: ${notification.body}');
-    print('Origin: ${notification.origin}');
+  showLoadingIndicator: true,
+  loadingWidget: const Center(child: CircularProgressIndicator()),
+  errorWidget: (error) => Center(
+    child: Text('Could not load ${error.url}: ${error.description}'),
+  ),
+  onNavigationRequest: (request) async {
+    if (request.url.startsWith('myapp://')) {
+      return NavigationDecision.prevent;
+    }
+    return NavigationDecision.navigate;
   },
-  // ... other properties
 )
 ```
 
-#### Manual Notification Testing
+### `WebViewController`
 
-You can also send test notifications:
+| Method / property | Return type | Description |
+|---|---|---|
+| `WebViewController.create(...)` | `Future<WebViewController>` | Create a low-level controller and native WebView. Supply callbacks and settings as needed. It does not create a visible platform-view widget. |
+| `webViewId` | `int` | Native WebView identifier. |
+| `loadUrl(url, {headers})` | `Future<void>` | Navigate to a URL, optionally with request headers. |
+| `loadHtmlString(html, {baseUrl})` | `Future<void>` | Render HTML; Android/iOS/macOS use `baseUrl` for relative links. Windows currently ignores it. |
+| `evaluateJavaScript(script)` | `Future<String?>` | Run JavaScript and return the platform's string result. |
+| `goBack()` / `goForward()` / `reload()` | `Future<void>` | Navigate history or reload. |
+| `canGoBack()` / `canGoForward()` | `Future<bool>` | Check navigation history. |
+| `getCurrentUrl()` / `getTitle()` | `Future<String?>` | Read current page URL or title. |
+| `clearCache()` / `clearCookies()` | `Future<void>` | Clear WebView cache or cookies. Cookie scope may be shared by other WebViews on the same platform. |
+| `setUserAgent(userAgent)` | `Future<void>` | Set the WebView user-agent string. |
+| `enableWebNotifications()` / `disableWebNotifications()` | `Future<bool>` | Inject a JavaScript notification shim on Android/iOS; macOS returns success without changing behavior, and Windows reports unsupported. This does not emit `onWebNotificationReceived`. |
+| `hasNotificationPermission()` | `Future<bool>` | Check the native notification permission. |
+| `requestNotificationPermission()` | `Future<String>` | Request permission; returns `granted`, `denied`, or (Android while the prompt is pending) `requested`. |
+| `shareCurrentPage()` | `Future<void>` | Android/iOS open the system share sheet; Windows copies the URL to the clipboard; macOS accepts the call but does nothing. |
+| `enablePullToRefresh(enabled)` | `Future<void>` | Compatibility API; pull-to-refresh is not implemented on the current native platforms. |
+| `findInPage(searchText)` / `clearFindMatches()` | `Future<String?>` / `Future<void>` | Search the current document and clear selection/highlights. Search behavior varies by platform. |
+| `takeScreenshot()` | `Future<String?>` | Capture the WebView as a base64-encoded PNG. |
+| `injectCSS(css)` | `Future<void>` | Add a style element to the current document. |
+| `getSelectedText()` | `Future<String?>` | Read the current text selection. |
+| `getPageAnalytics()` | `Future<Map<String, dynamic>?>` | Read available page/browser properties. Returned keys vary by platform. |
+| `isDarkModeEnabled()` | `Future<bool>` | Check the page's `prefers-color-scheme: dark` media query. |
+| `setBounds(left, top, right, bottom)` | `Future<void>` | Set physical-pixel bounds; intended for Windows WebView2 integration. |
+| `setVisible(visible)` | `Future<void>` | Show/hide the native view; intended for Windows WebView2 integration. `WebViewWidget` manages this automatically. |
+| `dispose()` | `void` | Destroy the native WebView and release its resources. |
+
+When using a controller directly, remember to dispose it:
 
 ```dart
-import 'package:web_view_master/web_view_master.dart';
-
-// Send a test notification
-await NotificationHelper.showWebNotification(
-  WebNotification(
-    title: 'Test Notification',
-    body: 'This is a test notification!',
-    origin: 'your_app',
-  ),
+final controller = await WebViewMaster.createController(
+  initialUrl: 'https://example.com',
+  onPageFinished: (url) => debugPrint('Loaded $url'),
 );
+final title = await controller.getTitle();
+controller.dispose();
 ```
 
-#### Notification Features
+With `WebViewWidget`, the widget owns the controller lifecycle; use
+`onWebViewCreated` to retain it and do not separately dispose it while the
+widget is still mounted.
 
-The notification system supports:
+Other controller operations can be combined as needed:
 
-- ✅ **Simple notifications** with title and body
-- ✅ **Big text notifications** for longer content
-- ✅ **Image notifications** with custom images
-- ✅ **Custom actions** on notifications
-- ✅ **Automatic permission management** (Android 13+)
-- ✅ **Background notification polling**
-- ✅ **Foreground service** for reliable delivery
+```dart
+await controller.setUserAgent('MyApp/1.0');
+final url = await controller.getCurrentUrl();
+final title = await controller.getTitle();
+final canGoBack = await controller.canGoBack();
+final canGoForward = await controller.canGoForward();
 
-#### JavaScript Integration
+await controller.clearCache();
+await controller.clearCookies();
 
-Websites can use the standard Web Notification API:
-
-```javascript
-// Check if notifications are supported
-if ('Notification' in window) {
-  // Request permission
-  Notification.requestPermission().then(permission => {
-    if (permission === 'granted') {
-      // Send a notification
-      new Notification('Hello!', {
-        body: 'This is a web notification',
-        icon: '/icon.png'
-      });
-    }
-  });
+if (canGoBack) {
+  await controller.goBack();
+} else if (canGoForward) {
+  await controller.goForward();
+} else {
+  await controller.reload();
 }
+
+debugPrint('$title ($url)');
 ```
 
-## API Reference
+`setBounds()` and `setVisible()` are low-level Windows-only controls. Normal
+applications should let `WebViewWidget` manage them.
 
-### WebViewWidget
+For custom Windows embedding only, the bounds use physical-pixel edge
+coordinates (`right` and `bottom`, not width and height):
 
-| Property | Type | Description |
-|----------|------|-------------|
-| `initialUrl` | `String` | The initial URL to load |
-| `headers` | `Map<String, String>?` | Initial headers for the request |
-| `settings` | `WebViewSettings?` | WebView configuration settings |
-| `onWebViewCreated` | `Function(WebViewController)?` | Called when WebView is created |
-| `onPageStarted` | `Function(String)?` | Called when page starts loading |
-| `onPageFinished` | `Function(String)?` | Called when page finishes loading |
-| `onProgressChanged` | `Function(WebViewProgress)?` | Called when loading progress changes |
-| `onWebResourceError` | `Function(WebViewError)?` | Called when an error occurs |
-| `onNavigationRequest` | `Future<NavigationDecision> Function(NavigationRequest)?` | Called for main-frame navigation requests. Return `NavigationDecision.prevent` to block or `NavigationDecision.navigate` to allow |
-| `onCreateWindow` | `Future<NavigationDecision> Function(CreateWindowRequest)?` | Called when a page tries to open a new window (target="_blank", window.open()). Return `NavigationDecision.prevent` to block or `NavigationDecision.navigate` to load in this WebView |
-| `onWebNotificationReceived` | `Function(WebNotification)?` | Called when a web notification is received |
+```dart
+await controller.setBounds(0, 0, 800, 600);
+await controller.setVisible(true);
+```
 
-### WebViewController Methods
+### `WebViewSettings`
 
-| Method | Return Type | Description |
-|--------|-------------|-------------|
-| `loadUrl(String url, {Map<String, String>? headers})` | `Future<void>` | Load a URL |
-| `loadHtmlString(String html, {String? baseUrl})` | `Future<void>` | Load HTML content |
-| `evaluateJavaScript(String script)` | `Future<String?>` | Execute JavaScript |
-| `goBack()` | `Future<void>` | Navigate back |
-| `goForward()` | `Future<void>` | Navigate forward |
-| `reload()` | `Future<void>` | Reload current page |
-| `canGoBack()` | `Future<bool>` | Check if can go back |
-| `canGoForward()` | `Future<bool>` | Check if can go forward |
-| `getCurrentUrl()` | `Future<String?>` | Get current URL |
-| `getTitle()` | `Future<String?>` | Get page title |
-| `clearCache()` | `Future<void>` | Clear cache |
-| `clearCookies()` | `Future<void>` | Clear cookies |
-| `setUserAgent(String userAgent)` | `Future<void>` | Set user agent |
-| `enableWebNotifications()` | `Future<bool>` | Enable web notifications |
-| `disableWebNotifications()` | `Future<bool>` | Disable web notifications |
-| `shareCurrentPage()` | `Future<void>` | Share current page using system share dialog |
-| `enablePullToRefresh(bool enabled)` | `Future<void>` | Enable/disable pull-to-refresh |
-| `findInPage(String searchText)` | `Future<String?>` | Find text in current page |
-| `clearFindMatches()` | `Future<void>` | Clear find matches and highlights |
-| `takeScreenshot()` | `Future<String?>` | Take screenshot (returns base64 PNG) |
-| `injectCSS(String css)` | `Future<void>` | Inject custom CSS into page |
-| `getSelectedText()` | `Future<String?>` | Get currently selected text |
-| `getPageAnalytics()` | `Future<Map<String, dynamic>?>` | Get comprehensive page analytics |
-| `isDarkModeEnabled()` | `Future<bool>` | Check if dark mode is enabled |
+| Property | Type | Default | Current behavior |
+|---|---|---:|---|
+| `enableJavaScript` | `bool` | `true` | Applied by Android, iOS, macOS, and Windows. |
+| `enableDomStorage` | `bool` | `true` | Applied on Android; WKWebView manages storage itself. Windows currently ignores this value. |
+| `userAgent` | `String?` | `null` | Applied where the native implementation supports it. |
+| `supportMultipleWindows` | `bool` | `false` | Controls popup support on Windows. Android currently enables native popup support regardless of this value; iOS/macOS do not implement popup callbacks. |
+| `blockExternalSchemes` | `bool` | `true` | Windows-only control for schemes WebView2 cannot render. |
+| `enableZoom` | `bool` | `true` | Present in the Dart settings model, but not currently forwarded through the native create API. |
+| `enableBuiltInZoomControls`, `displayZoomControls` | `bool` | `false` | Present in the Dart settings model, but not currently forwarded through the native create API. |
+| `allowFileAccess`, `allowContentAccess` | `bool` | `true` | Present in the Dart settings model, but not currently forwarded through the native create API. |
+| `allowFileAccessFromFileURLs`, `allowUniversalAccessFromFileURLs` | `bool` | `false` | Present in the Dart settings model, but not currently forwarded through the native create API. |
+| `enableSafeBrowsing` | `bool` | `true` | Present in the Dart settings model, but not currently forwarded through the native create API. |
+| `toMap()` | `Map<String, dynamic>` | — | Serialize the settings object. This does not mean every field is applied by each native backend. |
 
-### WebViewSettings
+Only the settings that are carried in the native create message affect native
+configuration. Unsupported/reserved settings are listed explicitly above so
+they are not mistaken for active security controls.
 
-| Property | Type | Default | Description |
-|----------|------|---------|-------------|
-| `enableJavaScript` | `bool` | `true` | Enable JavaScript execution |
-| `enableDomStorage` | `bool` | `true` | Enable DOM storage |
-| `enableZoom` | `bool` | `true` | Enable zoom functionality |
-| `enableBuiltInZoomControls` | `bool` | `false` | Show built-in zoom controls |
-| `displayZoomControls` | `bool` | `false` | Display zoom control buttons |
-| `userAgent` | `String?` | `null` | Custom user agent string |
-| `allowFileAccess` | `bool` | `true` | Allow file access |
-| `allowContentAccess` | `bool` | `true` | Allow content access |
-| `supportMultipleWindows` | `bool` | `false` | Support multiple windows |
-| `blockExternalSchemes` | `bool` | `true` | Keep URLs the WebView cannot render (`myapp://`, `tel:`, `intent://` …) inside the app instead of letting the OS open them. Windows only |
-| `enableSafeBrowsing` | `bool` | `true` | Enable safe browsing |
+On Android, the native implementation currently enables file/content access and
+allows mixed HTTP/HTTPS content regardless of the corresponding Dart settings.
+Do not treat the unused settings above as security restrictions; avoid loading
+untrusted content.
 
 ## Error Handling
 
-The plugin provides comprehensive error handling with detailed error codes:
+Use the callback to log or present errors. Error codes are native and therefore
+platform-specific; the numeric examples below are Android WebView error codes.
+Windows uses `-10` for a blocked external URI scheme.
 
 ```dart
 onWebResourceError: (WebViewError error) {
-  switch (error.errorCode) {
-    case -2:
-      print('Host lookup failed');
-      break;
-    case -6:
-      print('Connection failed');
-      break;
-    case -8:
-      print('Timeout');
-      break;
-    default:
-      print('Error: ${error.description}');
-  }
+  debugPrint(
+    'WebView error ${error.errorCode} for ${error.url}: '
+    '${error.description}',
+  );
 },
 ```
 
-### NotificationHelper API
+### `NotificationHelper`
 
-The `NotificationHelper` class provides additional methods for advanced notification management:
+| Method | Return type | Description |
+|---|---|---|
+| `initialize()` | `Future<bool>` | Check permission and mark the helper initialized if already granted; it does not request permission. |
+| `showWebNotification(notification)` | `Future<void>` | Ask the native platform to display a notification. |
+| `areNotificationsEnabled()` | `Future<bool>` | Check the current native permission state. |
+| `requestPermission()` | `Future<bool>` | Request permission; returns `true` only when the result is `granted`. |
+| `showImageNotification({title, message, imageUrl})` | `Future<void>` | Display an image notification where supported. |
+| `showNotificationWithActions({title, message, actions})` | `Future<void>` | Display a notification with action maps (`title` and `route`) where supported. |
 
-| Method | Return Type | Description |
-|--------|-------------|-------------|
-| `initialize()` | `Future<bool>` | Initialize notification permissions |
-| `showWebNotification(WebNotification)` | `Future<void>` | Show a web notification |
-| `areNotificationsEnabled()` | `Future<bool>` | Check if notifications are enabled |
-| `requestPermission()` | `Future<bool>` | Request notification permission |
-| `showImageNotification({title, message, imageUrl})` | `Future<void>` | Show notification with image |
-| `showNotificationWithActions({title, message, actions})` | `Future<void>` | Show notification with custom actions |
+These helper methods log errors internally; the display methods do not return a
+delivery result. Native notification methods are not implemented on Windows or
+Linux.
 
 ### WebNotification Class
 
@@ -554,34 +578,82 @@ The `NotificationHelper` class provides additional methods for advanced notifica
 | `body` | `String?` | The notification body text |
 | `tag` | `String?` | The notification tag for grouping |
 
+### Other public models
+
+| Type | Members / behavior |
+|---|---|
+| `NavigationDecision` | `navigate` allows a request; `prevent` blocks it. |
+| `NavigationRequest` | `url`, `isForMainFrame`. Passed to `onNavigationRequest`. |
+| `CreateWindowRequest` | `url`, `isDialog`, `isUserGesture`. Passed to `onCreateWindow`; `url` may be empty for a blank popup. |
+| `WebViewProgress` | `progress` (0–100) and `url`; the URL may be empty on some platforms. |
+| `WebViewError` | `url`, `errorCode`, `description`. Native error codes are platform-specific. |
+| `WebViewRequest` | Data model with `url`, `headers`, `method`, and `body`, plus `toMap()`. It is not currently accepted by a controller method. |
+| `WebViewCookie` | Cookie data model with `toMap()` and `fromMap()`; it is not currently accepted by a controller method. |
+
+```dart
+import 'dart:convert';
+import 'dart:typed_data';
+
+final request = WebViewRequest(
+  url: 'https://example.com',
+  method: 'POST',
+  headers: {'Content-Type': 'text/plain'},
+  body: Uint8List.fromList(utf8.encode('example')),
+);
+final requestMap = request.toMap();
+
+final cookie = WebViewCookie.fromMap({
+  'name': 'session',
+  'value': 'abc123',
+  'domain': 'example.com',
+});
+final cookieMap = cookie.toMap();
+```
+
+`WebViewRequest` and `WebViewCookie` are serialization models only; the
+controller does not currently accept them for requests or cookie management.
+
+### `WebViewMasterPlatform`
+
+`WebViewMasterPlatform.instance` is the public extension point for custom
+platform implementations. Its low-level API mirrors the controller methods
+above and adds `createWebView(...)`, `setCallbacks(...)`, `disposeWebView(id)`,
+and direct native notification methods:
+`showNativeNotification(...)`, `showImageNotification(...)`, and
+`showNotificationWithActions(...)`. Most applications should use
+`WebViewWidget`, `WebViewController`, or `NotificationHelper` instead.
+
 ## Platform Support
 
-| Platform | Minimum Version | Implementation | Notifications |
-|----------|----------------|----------------|---------------|
-| Android | API 21 (Android 5.0) | WebView | ✅ Native Implementation |
-| iOS | iOS 15.0 | WKWebView | ✅ JS Bridge |
-| macOS | macOS 10.11 | WKWebView | ✅ JS Bridge |
-| Windows | Windows 10+ | WebView2 | ⚠️ Stub Only |
+| Platform | Minimum version | WebView implementation | Notification notes |
+|---|---|---|---|
+| Android | API 24 (Android 7.0) | `android.webkit.WebView` | Native notification support; Android 13+ permission may be requested through the controller. |
+| iOS | iOS 15 | `WKWebView` | Native notifications use Apple's UserNotifications APIs. The web-notification shim does not emit `onWebNotificationReceived`. |
+| macOS | macOS 12 with Swift Package Manager; the CocoaPods spec declares 10.11 | `WKWebView` | Native notification methods exist; WebView notification enable/disable are success stubs. |
+| Windows | Windows 10+ and WebView2 Runtime | WebView2 | Native and Web notifications are not implemented. |
+| Linux | — | Not implemented | Plugin methods return `Not supported on Linux yet`. |
 
 ### Platform Setup
 
 #### Android
 
-All permissions are automatically included via the plugin's `AndroidManifest.xml`. No manual configuration is required.
+The plugin manifest is merged into the app manifest and declares Internet,
+network-state, notification, camera, microphone, location, and legacy storage
+permissions. Android runtime permissions still require user consent. The
+plugin does not currently implement a WebView permission-request delegate for
+camera, microphone, or location.
 
-Optional: If your web content uses camera, microphone, or location, add these to your app's `android/app/src/main/AndroidManifest.xml`:
-
-```xml
-<uses-permission android:name="android.permission.CAMERA" />
-<uses-permission android:name="android.permission.RECORD_AUDIO" />
-<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-```
+The Android plugin requires API 24 or later. No Android NDK setup is required
+by this plugin.
 
 #### iOS
 
-Minimum deployment target: **iOS 15.0** (configured in podspec).
+Minimum deployment target: **iOS 15.0**.
 
-The WebKit framework is linked automatically. No manual setup is needed.
+WebKit is linked by the plugin. Add the usage-description keys below only if
+the app uses these protected resources. This plugin does not currently provide
+a general callback for approving WebView camera, microphone, or location
+permission requests.
 
 Optional: Add these keys to your `ios/Runner/Info.plist` only if your web content requires them:
 
@@ -598,9 +670,13 @@ Optional: Add these keys to your `ios/Runner/Info.plist` only if your web conten
 
 #### macOS
 
-Minimum deployment target: **macOS 10.11** (configured in podspec).
+The Swift package declares macOS 12.0; the CocoaPods spec declares macOS 10.11.
+Use a deployment target compatible with the integration method and your
+application's Swift toolchain.
 
-The WebKit framework is linked automatically. Ensure your `macos/Runner/DebugProfile.entitlements` and `Release.entitlements` include network client entitlement if loading remote URLs:
+WebKit is linked automatically. For sandboxed apps that load remote URLs,
+ensure `macos/Runner/DebugProfile.entitlements` and
+`macos/Runner/Release.entitlements` include the network-client entitlement:
 
 ```xml
 <key>com.apple.security.network.client</key>
@@ -614,6 +690,9 @@ Requires **Windows 10 or later** with the [Microsoft Edge WebView2 Runtime](http
 If WebView2 Runtime is not installed on the target machine, the plugin will fail to initialize. You can bundle the Evergreen Bootstrapper or check at runtime using the WebView2 detection API.
 
 No additional dependencies or manual setup are required. The `WebView2Loader.dll` is copied to the output directory automatically during build.
+
+Windows `shareCurrentPage()` copies the current URL to the clipboard. Native
+notifications and Web Notifications are not implemented on Windows.
 
 **Deep links and payment gateways.** WebView2 hands any URI scheme it cannot
 render itself — `myapp://`, `tel:`, `mailto:`, `intent://`, bank deep links — to
@@ -641,97 +720,6 @@ WebView (for example in a `Column`) rather than in a `Stack` above it. The
 plugin hides the native view automatically while a dialog or another route
 covers it.
 
-## Android NDK Configuration
-
-This plugin requires Android NDK version 29.0.13113456 or higher.
-
-### Quick Setup (Recommended)
-
-Use our automated setup scripts:
-
-**Windows:**
-```bash
-setup_ndk.bat
-```
-
-**macOS/Linux:**
-```bash
-chmod +x setup_ndk.sh && ./setup_ndk.sh
-```
-
-### Manual Setup
-
-If you encounter NDK version conflicts, add the following to your `android/app/build.gradle.kts`:
-
-```kotlin
-android {
-    // ... other configurations
-    ndkVersion = "29.0.13113456"
-}
-```
-
-Or add to your `android/gradle.properties`:
-
-```properties
-android.ndkVersion=29.0.13113456
-```
-
-Or specify the NDK path in your `android/local.properties`:
-
-```properties
-ndk.dir=C:\\Users\\YourUserName\\AppData\\Local\\Android\\Sdk\\ndk\\29.0.13113456
-```
-
-For detailed setup instructions, see [NDK_SETUP.md](NDK_SETUP.md).
-
-## Testing Notifications
-
-The plugin includes a comprehensive test page for notifications. You can load it in your app:
-
-```dart
-// Load the notification test page
-final htmlContent = await DefaultAssetBundle.of(context)
-    .loadString('assets/notification_test.html');
-await controller.loadHtmlString(htmlContent);
-```
-
-The test page includes:
-- ✅ Permission management
-- ✅ Simple notifications
-- ✅ Rich notifications with icons
-- ✅ Multiple notifications
-- ✅ Event handling
-- ✅ Real-time testing interface
-
-### Example Test Cases
-
-```dart
-// Test 1: Simple notification
-await NotificationHelper.showWebNotification(
-  WebNotification(
-    title: 'Simple Test',
-    body: 'This is a simple notification test',
-  ),
-);
-
-// Test 2: Rich notification
-await NotificationHelper.showImageNotification(
-  title: 'Image Notification',
-  message: 'This notification has an image',
-  imageUrl: 'https://example.com/image.png',
-);
-
-// Test 3: Notification with actions
-await NotificationHelper.showNotificationWithActions(
-  title: 'Action Notification',
-  message: 'This notification has actions',
-  actions: [
-    {'title': 'Accept', 'route': '/accept'},
-    {'title': 'Decline', 'route': '/decline'},
-  ],
-);
-```
-
 ### Advanced Features
 
 WebView Master includes many advanced features for enhanced user experience:
@@ -739,7 +727,7 @@ WebView Master includes many advanced features for enhanced user experience:
 #### 🔗 Share Current Page
 
 ```dart
-// Share the current page using system share dialog
+// Android/iOS: system share sheet. Windows: copy URL. macOS: no-op.
 await controller.shareCurrentPage();
 ```
 
@@ -801,9 +789,8 @@ final analytics = await controller.getPageAnalytics();
 if (analytics != null) {
   print('Page URL: ${analytics['url']}');
   print('Page Title: ${analytics['title']}');
-  print('Load Time: ${analytics['loadTime']}ms');
   print('Screen Size: ${analytics['screenWidth']}x${analytics['screenHeight']}');
-  // And much more...
+  // Available keys vary by platform.
 }
 ```
 
@@ -815,14 +802,11 @@ final isDarkMode = await controller.isDarkModeEnabled();
 print('Dark mode: ${isDarkMode ? 'enabled' : 'disabled'}');
 ```
 
-#### 🔄 Pull to Refresh
+#### Pull-to-refresh compatibility method
 
 ```dart
-// Enable pull-to-refresh functionality
+// API retained for compatibility; currently a no-op on supported platforms.
 await controller.enablePullToRefresh(true);
-
-// Disable pull-to-refresh
-await controller.enablePullToRefresh(false);
 ```
 
 ## Contributing
